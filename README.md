@@ -1,22 +1,22 @@
 # LogisAI — Genetic Algorithm Courier Route Optimization
 
-LogisAI adalah sistem optimasi rute kurir berbasis Algoritma Genetika (HFVRP) untuk armada heterogen (Motor & Truk Kargo) yang dirancang untuk meminimalkan jarak tempuh, efisiensi bahan bakar, dan menghindari zona kemacetan atau area bahaya (seperti kawasan Tol Bitung, Tangerang)[cite: 1].
+LogisAI adalah sistem optimasi rute kurir berbasis Algoritma Genetika (HFVRP) untuk armada heterogen (Motor & Truk Kargo) yang dirancang untuk meminimalkan jarak tempuh, efisiensi bahan bakar, dan menghindari zona kemacetan atau area bahaya (seperti kawasan Tol Bitung, Tangerang)
 
 ---
 
 ## 🔄 Alur Operasional Sistem (End-to-End Flow)
 
 1. **Fase Manajemen (Admin / Dispatcher Dashboard):**
-   - **Login:** Admin masuk melalui antarmuka web menggunakan kredensial dispatcher[cite: 1].
-   - **Input Data:** Admin mengunggah dataset pelanggan (`customers.csv`) dan mengatur kapasitas armada[cite: 1].
-   - **Optimasi AI:** Admin menekan tombol *Optimize* untuk memicu backend Python menjalankan Algoritma Genetika dan menghasilkan rute terbaik[cite: 1].
-   - **Monitoring:** Admin memantau pergerakan kurir secara *real-time* melalui peta interaktif Leaflet dan tabel *shipment lifecycle*[cite: 10].
+   - **Login:** Admin masuk melalui antarmuka web menggunakan kredensial dispatcher
+   - **Input Data:** Admin mengunggah dataset pelanggan (`customers.csv`) dan mengatur kapasitas armada.
+   - **Optimasi AI:** Admin menekan tombol *Optimize* untuk memicu backend Python menjalankan Algoritma Genetika dan menghasilkan rute terbaik.
+   - **Monitoring:** Admin memantau pergerakan kurir secara *real-time* melalui peta interaktif Leaflet dan tabel *shipment lifecycle*.
 
 2. **Fase Eksekusi Lapangan (Courier Mobile View):**
-   - **Login Kurir:** Kurir masuk menggunakan akun lapangan (misalnya `kurir01`) untuk mengakses daftar tugas rute harian[cite: 10].
+   - **Login Kurir:** Kurir masuk menggunakan akun lapangan (misalnya `kurir01`) untuk mengakses daftar tugas rute harian.
    - **Mulai Rute & Live GPS:** Saat kurir menekan tombol *"Start Route"*, peramban meminta izin akses lokasi (`watchPosition`) untuk mengirimkan koordinat GPS ke server secara berkala[cite: 10].
-   - **Navigasi & Eksekusi:** Kurir dapat menekan tombol **"Navigate in Google Maps"** untuk membuka panduan arah langsung di HP mereka[cite: 10].
-   - **Penyelesaian Tugas:** Setelah paket diserahkan, kurir menekan *"Mark as delivered"* untuk merekam stempel waktu secara otomatis (*timestamps*)[cite: 10].
+   - **Navigasi & Eksekusi:** Kurir dapat menekan tombol **"Navigate in Google Maps"** untuk membuka panduan arah langsung di HP mereka.
+   - **Penyelesaian Tugas:** Setelah paket diserahkan, kurir menekan *"Mark as delivered"* untuk merekam stempel waktu secara otomatis (*timestamps*).
 
 ---
 
@@ -26,7 +26,7 @@ Karena seluruh anggota tim menggunakan Docker, ikuti langkah-langkah di bawah in
 
 ### 1. Clone Repository
 ```bash
-git clone <url-repository-kalian>
+git clone https://github.com/TsukiSumeragi/AI.git
 cd LogisAI
 
 cd BACKEND
