@@ -1,6 +1,6 @@
 # LogisAI — Genetic Algorithm Courier Route Optimization
 
-LogisAI adalah sistem optimasi rute kurir berbasis Algoritma Genetika (HFVRP) untuk armada heterogen (Motor & Truk Kargo) yang dirancang untuk meminimalkan jarak tempuh, efisiensi bahan bakar, dan menghindari zona kemacetan atau area bahaya (seperti kawasan Tol Bitung, Tangerang)
+LogisAI adalah sistem optimasi rute kurir berbasis Algoritma Genetika (HFVRP) untuk armada heterogen (Motor & Truk Kargo) yang dirancang untuk meminimalkan jarak tempuh, efisiensi bahan bakar, dan menghindari zona kemacetan  (seperti kawasan bawah Tol Bitung, Tangerang)
 
 ---
 
