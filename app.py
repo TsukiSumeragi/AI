@@ -29,7 +29,7 @@ from streamlit_folium import st_folium
 from core.auth import authenticate_user, get_default_users
 from core.ga import DEFAULT_COST_PER_KM, run_genetic_algorithm
 from core.map_visualizer import render_route_map
-from core.models import Customer, Depot, HazardZone, VehicleSpec
+from core.models import Customer, Depot, HazardZone, OptimizationResult, VehicleSpec
 from core.state import (
     GLOBAL_STORE,
     load_customers_from_csv_path,
@@ -720,6 +720,50 @@ elif current_role == "courier":
                 st.caption(f"📍 GPS: `{curr_loc['lat']:.5f}, {curr_loc['lng']:.5f}` ({curr_loc.get('speed', 0):.1f} km/h)")
             else:
                 st.caption("GPS belum tersedia.")
+
+    st.markdown("### 🗺️ Peta Rute Saya")
+    st.caption("Menampilkan depot, titik antaran Anda, zona macet, dan posisi GPS terkini.")
+
+    # Buat hasil terfilter hanya untuk rute kurir aktif agar peta fokus pada tugasnya
+    _full_res = GLOBAL_STORE.last_result
+    if _full_res is not None:
+        courier_only_result = OptimizationResult(
+            routes=[route],
+            fitness=_full_res.fitness,
+            total_distance=route.distance,
+            total_fuel=route.fuel,
+            total_cost=route.cost,
+            hazard_hits=route.hazard_hits,
+            unassigned=[],
+            history=[],
+        )
+    else:
+        courier_only_result = OptimizationResult(
+            routes=[route],
+            fitness=0.0,
+            total_distance=route.distance,
+            total_fuel=route.fuel,
+            total_cost=route.cost,
+            hazard_hits=route.hazard_hits,
+            unassigned=[],
+            history=[],
+        )
+
+    _courier_only_location = {}
+    if active_courier_id in GLOBAL_STORE.courier_locations:
+        _courier_only_location = {
+            active_courier_id: GLOBAL_STORE.courier_locations[active_courier_id]
+        }
+
+    courier_map = render_route_map(
+        depot=GLOBAL_STORE.depot,
+        customers=route.stops,
+        hazards=GLOBAL_STORE.hazards,
+        result=courier_only_result,
+        courier_locations=_courier_only_location,
+        shipments=GLOBAL_STORE.shipments,
+    )
+    st_folium(courier_map, width="100%", height=450, returned_objects=[])
 
     st.markdown("### 📋 Daftar Perhentian")
 
