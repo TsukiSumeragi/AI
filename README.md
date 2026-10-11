@@ -20,28 +20,51 @@ LogisAI adalah sistem optimasi rute kurir berbasis Algoritma Genetika (HFVRP) un
 
 ---
 
-## 🐳 Panduan Menjalankan Aplikasi dengan Docker
+## 🏛️ Arsitektur Monorepo Full Python & Streamlit
 
-Karena seluruh anggota tim menggunakan Docker, ikuti langkah-langkah di bawah ini untuk menjalankan proyek di komputer masing-masing:
+Aplikasi ini menggunakan arsitektur **Monorepo Full Python** dengan antarmuka pengguna berbasis **Streamlit & Folium**:
+* **`app.py`**: Aplikasi utama Streamlit (Dispatcher Control Center & Courier Mobile View).
+* **`core/ga.py`**: Algoritma Genetika (HFVRP), model konsumsi bahan bakar dinamis (LFCM), dan penalti zona macet spasial (Ray-Casting Point-in-Polygon).
+* **`core/map_visualizer.py`**: Visualisasi peta interaktif Leaflet/Folium.
+* **`core/models.py` & `core/state.py`**: Model data dan manajemen state logistik terpadu.
+* **`data/`**: Dataset sampel pelanggan (`customers.csv`) dan zona hambatan (`hazards.geojson`).
 
-### 1. Clone Repository
+---
+
+## 🚀 Panduan Menjalankan Aplikasi
+
+### Opsi A: Menjalankan Langsung dengan Python (Lokal)
 ```bash
-git clone https://github.com/TsukiSumeragi/AI.git
-cd LogisAI
+# 1. Buat dan aktifkan virtual environment (opsional namun disarankan)
+python3 -m venv .venv
+source .venv/bin/activate  # Di Windows: .venv\Scripts\activate
 
-cd BACKEND
-docker build -t logisai-backend .
-docker run -d -p 8000:8000 --name logisai-backend-app logisai-backend
+# 2. Pasang dependensi
+pip install -r requirements.txt
 
-cd FRONTEND
-docker build -t logisai-frontend .
-docker run -d -p 5173:80 --name logisai-frontend-app logisai-frontend
-
-🔑 Akun Demo Pengujian
-Admin / Dispatcher: admin / password123
-
-Kurir Lapangan: kurir01 / courier123
+# 3. Jalankan aplikasi Streamlit
+streamlit run app.py
 ```
+Aplikasi akan otomatis terbuka di browser pada: `http://localhost:8501`
+
+---
+
+### Opsi B: Menjalankan dengan Docker / Docker Compose
+```bash
+# Menggunakan Docker Compose (1 Perintah)
+docker compose up --build -d
+
+# Atau menggunakan Docker langsung:
+docker build -t logisai-monorepo .
+docker run -d -p 8501:8501 --name logisai-app logisai-monorepo
+```
+
+---
+
+### 🔑 Akun Demo Pengujian
+* **Admin / Dispatcher:** `admin` / `password123`
+* **Kurir Lapangan:** `kurir01` / `courier123`
+
 # ERD
 ```mermaid
 erDiagram

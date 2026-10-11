@@ -1,0 +1,14 @@
+version: "3.8"
+
+services:
+  logisai-app:
+    build: .
+    container_name: logisai-monorepo-app
+    ports:
+      - "8501:8501"
+    restart: unless-stopped
+    environment:
+      - LOGISAI_ADMIN_USERNAME=admin
+      - LOGISAI_ADMIN_PASSWORD=password123
+      - LOGISAI_COURIER_USERNAME=kurir01
+      - LOGISAI_COURIER_PASSWORD=courier123

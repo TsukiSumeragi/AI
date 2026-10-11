@@ -1,0 +1,65 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "properties": {
+        "name": "Bitung Industrial Bottleneck",
+        "severity": "High",
+        "description": "Kawasan macet industri & persimpangan Tol Bitung"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [106.530, -6.190],
+            [106.600, -6.190],
+            [106.600, -6.245],
+            [106.530, -6.245],
+            [106.530, -6.190]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "name": "Tomang Interchange Congestion",
+        "severity": "Medium",
+        "description": "Simpang Tomang & koridor tol dalam kota Jakarta Barat"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [106.770, -6.160],
+            [106.810, -6.160],
+            [106.810, -6.200],
+            [106.770, -6.200],
+            [106.770, -6.160]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "name": "Cikarang Toll Gate Bottleneck",
+        "severity": "High",
+        "description": "Gerbang Tol Cikarang Utama & area logistik industri"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [107.080, -6.270],
+            [107.130, -6.270],
+            [107.130, -6.320],
+            [107.080, -6.320],
+            [107.080, -6.270]
+          ]
+        ]
+      }
+    }
+  ]
+}
