@@ -1,343 +1,424 @@
-# LogisAI — Genetic Algorithm Courier Route Optimization
+# LogisAI — Optimasi Rute Kurir Berbasis Algoritma Genetika (DEAP)
 
-LogisAI adalah sistem optimasi rute kurir berbasis Algoritma Genetika (HFVRP) untuk armada heterogen (Motor & Truk Kargo) yang dirancang untuk meminimalkan jarak tempuh, efisiensi bahan bakar, dan menghindari zona kemacetan  (seperti kawasan bawah Tol Bitung, Tangerang)
+LogisAI adalah sistem optimasi rute **HFVRP (Heterogeneous Fleet Vehicle Routing Problem)** untuk armada heterogen—Motor, Mobil Van, dan Truk Kargo. Sistem meminimalkan jarak tempuh, konsumsi BBM (LFCM), dan pelanggaran zona hambatan/kemacetan, lalu menyimpan hasil optimasi ke SQLite dan menampilkannya pada peta Leaflet/Folium.
 
----
-
-## 🔄 Alur Operasional Sistem (End-to-End Flow)
-
-1. **Fase Manajemen (Admin / Dispatcher Dashboard):**
-   - **Login:** Admin masuk melalui antarmuka web menggunakan kredensial dispatcher
-   - **Input Data:** Admin mengunggah dataset pelanggan (`customers.csv`) dan mengatur kapasitas armada.
-   - **Optimasi AI:** Admin menekan tombol *Optimize* untuk memicu backend Python menjalankan Algoritma Genetika dan menghasilkan rute terbaik.
-   - **Monitoring:** Admin memantau pergerakan kurir secara *real-time* melalui peta interaktif Leaflet dan tabel *shipment lifecycle*.
-
-2. **Fase Eksekusi Lapangan (Courier Mobile View):**
-   - **Login Kurir:** Kurir masuk menggunakan akun lapangan (misalnya `kurir01`) untuk mengakses daftar tugas rute harian.
-   - **Mulai Rute & Live GPS:** Saat kurir menekan tombol *"Start Route"*, peramban meminta izin akses lokasi (`watchPosition`) untuk mengirimkan koordinat GPS ke server secara berkala[cite: 10].
-   - **Navigasi & Eksekusi:** Kurir dapat menekan tombol **"Navigate in Google Maps"** untuk membuka panduan arah langsung di HP mereka.
-   - **Penyelesaian Tugas:** Setelah paket diserahkan, kurir menekan *"Mark as delivered"* untuk merekam stempel waktu secara otomatis (*timestamps*).
+Implementasi ini diselaraskan dengan proposal: **DEAP**, **login berbasis peran**, **GPS `watchPosition`**, **skema basis data ERD**, **inheritance armada**, **input depot**, dan **koefisien BBM yang dapat diatur**.
 
 ---
 
-## 🏛️ Arsitektur Monorepo Full Python & Streamlit
+## ✨ Fitur Utama
 
-Aplikasi ini menggunakan arsitektur **Monorepo Full Python** dengan antarmuka pengguna berbasis **Streamlit & Folium**:
-* **`app.py`**: Aplikasi utama Streamlit (Dispatcher Control Center & Courier Mobile View).
-* **`core/ga.py`**: Algoritma Genetika (HFVRP), model konsumsi bahan bakar dinamis (LFCM), dan penalti zona macet spasial (Ray-Casting Point-in-Polygon).
-* **`core/map_visualizer.py`**: Visualisasi peta interaktif Leaflet/Folium.
-* **`core/models.py` & `core/state.py`**: Model data dan manajemen state logistik terpadu.
-* **`data/`**: Dataset sampel pelanggan (`customers.csv`) dan zona hambatan (`hazards.geojson`).
+- **Algoritma Genetika DEAP** (`core/ga.py`)
+  - Representasi *Giant TSP Tour* + *Split Algorithm* heterogen.
+  - Order Crossover (OX), inversion mutation, tournament selection, dan elitism.
+  - Fitness: jarak + bobot BBM + penalti zona hambatan + penalti pelanggan tidak terangkut.
+  - Riwayat fitness per generasi dan callback progres Streamlit.
+- **Model BBM LFCM** (`core/models.py`)
+  - `liter/km = fuel_base + fuel_load_factor × beban_kg`.
+  - Koefisien dasar dan faktor muatan dapat diubah dari dashboard.
+- **Armada OOP**
+  - `ArmadaKendaraan` (abstract) → `KurirMotor`, `KurirMobil`, `TrukKargo`.
+  - Setiap tipe memiliki kapasitas, biaya/km, konsumsi BBM, kecepatan rata-rata, dan karakteristik operasional.
+- **Autentikasi**
+  - Password disimpan sebagai hash **PBKDF2-HMAC-SHA256** dengan salt.
+  - Role `admin` dan `courier`; tidak ada auto-login atau pergantian role tanpa kredensial.
+  - Akun kurir `kurir01` sampai `kurir50`.
+- **GPS real-time**
+  - Komponen Streamlit kustom `core/geolocation_component/` memakai `navigator.geolocation.watchPosition`.
+  - Posisi dikirim ke server maksimal setiap ±5 detik dan ditampilkan pada peta dispatcher.
+  - Memerlukan izin lokasi browser; gunakan `localhost` atau HTTPS.
+- **SQLite persistence**
+  - Skema ERD: `COMPANY`, `APP_USER`, `VEHICLE`, `NODE`, `HAZARD_ZONE`, `HAZARD_VERTEX`, `ROUTE_OPTIMIZATION`, `OPTIMIZED_ROUTE`, `ROUTE_STOP`, `COURIER_LOCATION`.
+  - Hasil optimasi, status pengiriman, dan riwayat posisi kurir tersimpan dan dipulihkan saat aplikasi dibuka kembali.
+- **Dashboard**
+  - Input depot/hub, upload CSV pelanggan, upload GeoJSON zona hambatan.
+  - Konfigurasi jumlah unit, kapasitas, biaya/km, koefisien BBM, populasi, generasi, crossover, dan mutasi.
+  - Peta rute, jadwal armada, status paket, serta pelacakan GPS dengan auto-refresh.
+- **Courier Mobile View**
+  - Rute harian, tombol mulai rute, navigasi Google Maps, GPS real-time, dan penandaan paket terkirim.
 
 ---
 
-## 🚀 Panduan Menjalankan Aplikasi
+## 🏛️ Struktur Proyek
 
-### Opsi A: Menjalankan Langsung dengan Python (Lokal)
+| Path | Peran |
+|---|---|
+| `app.py` | Entry point Streamlit; class `StreamlitDashboard` dan `CourierMobileView`. |
+| `core/ga.py` | `AlgoritmaGenetikaDEAP`, split algorithm, fitness, OX, mutation. |
+| `core/models.py` | Entity domain, `ArmadaKendaraan` + subclass, `RouteStop`, `Shipment`. |
+| `core/state.py` | `StateLogistik` (in-memory + persistence) dan singleton `GLOBAL_STORE`. |
+| `core/database.py` | Lapisan SQLite, skema ERD, simpan/pulihkan state. |
+| `core/auth.py` | Hash password PBKDF2 dan autentikasi akun demo. |
+| `core/map_visualizer.py` | `MapVisualizer` berbasis Folium. |
+| `core/geolocation.py` | Deklarasi komponen GPS `watchPosition`. |
+| `core/geolocation_component/` | Frontend HTML/JS komponen GPS. |
+| `data/customers.csv` | Dataset pelanggan contoh. |
+| `data/hazards.geojson` | Zona hambatan contoh (Bitung/Tomang). |
+| `tests/test_core.py` | Test auth, GA, model, database, dan restore state. |
+
+---
+
+## 🚀 Menjalankan Aplikasi
+
+### Opsi A — Python Lokal
+
 ```bash
-# 1. Buat dan aktifkan virtual environment (opsional namun disarankan)
 python3 -m venv .venv
-source .venv/bin/activate  # Di Windows: .venv\Scripts\activate
-
-# 2. Pasang dependensi
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-
-# 3. Jalankan aplikasi Streamlit
 streamlit run app.py
 ```
-Aplikasi akan otomatis terbuka di browser pada: `http://localhost:8501`
 
----
+Buka `http://localhost:8501`.
 
-### Opsi B: Menjalankan dengan Docker / Docker Compose
+### Opsi B — Docker Compose
+
 ```bash
-# Menggunakan Docker Compose (1 Perintah)
 docker compose up --build -d
+```
 
-# Atau menggunakan Docker langsung:
+Atau Docker langsung:
+
+```bash
 docker build -t logisai-monorepo .
 docker run -d -p 8501:8501 --name logisai-app logisai-monorepo
 ```
 
+### Konfigurasi Environment
+
+| Variabel | Default | Keterangan |
+|---|---|---|
+| `LOGISAI_ADMIN_USERNAME` | `admin` | Username dispatcher. |
+| `LOGISAI_ADMIN_PASSWORD` | `password123` | Password admin (di-hash saat runtime). |
+| `LOGISAI_COURIER_PASSWORD` | `courier123` | Password semua akun kurir demo. |
+| `LOGISAI_COURIER_COUNT` | `50` | Jumlah akun kurir (`kurir01`…`kurirNN`). |
+| `LOGISAI_DB_PATH` | `data/logisai.db` | Lokasi file SQLite. |
+
+> Untuk produksi, gunakan password kuat dan pertimbangkan penyimpanan hash di database/secrets, bukan password default.
+
 ---
 
-### 🔑 Akun Demo Pengujian
-* **Admin / Dispatcher:** `admin` / `password123`
-* **Kurir Lapangan:** `kurir01` / `courier123`
+## 🔑 Akun Demo
 
-# ERD
-```mermaid
-erDiagram
-    %% --- Dataset Input (Berdasarkan CSV & GeoJSON) ---
-    PELANGGAN {
-        string id PK "id / nama_pelanggan"
-        decimal latitude
-        decimal longitude
-        decimal demand "Berat muatan paket (kg)"
-    }
+| Peran | Username | Password |
+|---|---|---|
+| Admin / Dispatcher | `admin` | `password123` |
+| Kurir Lapangan | `kurir01` … `kurir50` | `courier123` |
 
-    ZONA_MACET {
-        int zona_id PK
-        string nama_zona "Kawasan Tol Bitung"
-        string path_file_geojson "Koordinat poligon spasial"
-    }
+---
 
-    %% --- Master Data Armada (Baru) ---
-    JENIS_KENDARAAN {
-        int tipe_id PK
-        string nama_tipe "Motor, Mobil Van, Truk Kargo"
-        decimal kapasitas_maksimal_kg "Batas muatan spesifik tipe"
-        decimal koefisien_bbm "Tingkat konsumsi bahan bakar"
-    }
-
-    ARMADA_KENDARAAN {
-        string armada_id PK "Plat Nomor / ID"
-        int tipe_id FK
-        string status_aktif
-    }
-
-    %% --- Output Optimasi ---
-    RUTE_OPTIMAL {
-        int rute_id PK
-        string armada_id FK
-        decimal estimasi_waktu 
-        decimal total_jarak 
-        decimal estimasi_biaya_bbm "Dihitung dari koefisien_bbm"
-    }
-
-    JADWAL_KUNJUNGAN {
-        int jadwal_id PK
-        int rute_id FK
-        string pelanggan_id FK
-        int urutaan_pengiriman
-    }
-
-    %% --- Relasi ---
-    JENIS_KENDARAAN ||--o{ ARMADA_KENDARAAN : "diklasifikasikan_sebagai"
-    ARMADA_KENDARAAN ||--o{ RUTE_OPTIMAL : "menjalankan"
-    RUTE_OPTIMAL ||--|{ JADWAL_KUNJUNGAN : "terdiri_dari"
-    PELANGGAN ||--o{ JADWAL_KUNJUNGAN : "dikunjungi_pada"
-```
-
-# FLOW SISTEM
+## 🔄 Alur Sistem
 
 ```mermaid
 graph TD
-    Start(["MULAI: Pengguna Membuka Aplikasi"]) --> CheckLogin{"Status Autentikasi:<br/>Sudah Login?"}
-    
-    CheckLogin -- Belum --> LoginScreen["Tampilkan Form Login (Username & Password)"]
-    LoginScreen --> AuthVerify{"Validasi Kredensial Berhasil?"}
-    AuthVerify -- Gagal --> LoginScreen
-    AuthVerify -- Berhasil --> SetSession["Simpan Sesi Pengguna"]
-    
-    CheckLogin -- Sudah --> Input_Data
-    SetSession --> Input_Data["Input Data Fleksibel (CSV Pelanggan & GeoJSON Zona Wilayah Indonesia)"]
+    Start(["Buka Aplikasi"]) --> Auth{"Sudah login?"}
+    Auth -- Belum --> Login["Form Login"]
+    Login --> Verify{"Kredensial valid?"}
+    Verify -- Tidak --> Login
+    Verify -- Ya --> Session["Simpan sesi + role"]
+    Auth -- Sudah --> Role{"Role?"}
+    Session --> Role
 
-    subgraph Input_Data ["Input & Konfigurasi Parameter"]
-        InputDepot["Koordinat Depot / Hub Logistik Awal"]
-        InputDest["Dataset CSV Pelanggan (Seluruh Indonesia)"]
-        InputVehCap["Kapasitas Armada (Motor, Van, Truk)"]
-    end
+    Role -- Admin --> Dashboard["StreamlitDashboard"]
+    Dashboard --> Depot["Input Depot / Hub"]
+    Dashboard --> Data["Upload CSV Pelanggan & GeoJSON Hazard"]
+    Dashboard --> Fleet["Konfigurasi Armada + Koefisien BBM"]
+    Fleet --> GA["AlgoritmaGenetikaDEAP.run()"]
+    GA --> Init["Inisialisasi Giant TSP Tour"]
+    Init --> Loop{"Generasi selesai?"}
+    Loop -- Belum --> Split["Split Kromosom per Kapasitas"]
+    Split --> Fitness["Evaluasi Fitness: Jarak + BBM + Hazard + Unassigned"]
+    Fitness --> Operators["Seleksi, Crossover OX, Mutasi, Elitism"]
+    Operators --> Loop
+    Loop -- Ya --> Result["Rute Optimal + ETA + Biaya"]
+    Result --> DB[("SQLite")]
+    Result --> Map["Peta Folium"]
+    Result --> Schedule["Jadwal & Status Paket"]
 
-    Input_Data --> InitPop["Inisialisasi Kromosom (Giant TSP Tour)"]
-    InitPop --> GenLimit{"Kriteria Berhenti<br/>Terpenuhi?"}
-    
-    subgraph GA_Loop ["Siklus Evolusi AI (Algoritma Genetika)"]
-        SplitAlg["Pemotongan Kromosom Berdasarkan Kapasitas Armada"]
-        EvalFitness["Evaluasi Fitness (Jarak Pendek & Efisiensi BBM)"]
-        CheckHazard{"Melalui Zona Hambatan/Kecelakaan?"}
-        AddPenaltyH["Terapkan Penalti Rute"]
-        CrossoverOp["Crossover & Mutasi Genetik"]
-        CreateOffspring["Hasilkan Generasi Baru"]
-    end
-
-    GenLimit -- Tidak --> SplitAlg
-    SplitAlg --> EvalFitness
-    EvalFitness --> CheckHazard
-    CheckHazard -- Ya --> AddPenaltyH
-    AddPenaltyH --> CrossoverOp
-    CheckHazard -- Tidak --> CrossoverOp
-    CrossoverOp --> MutationOp
-    MutationOp --> CreateOffspring
-    CreateOffspring --> GenLimit
-    
-    GenLimit -- Ya --> GetBestR["Ekstrak Rute Optimal Pengiriman"]
-    GetBestR --> RenderMap["Visualisasi Peta Digital Interaktif (Streamlit & Folium)"]
-    RenderMap --> End(["SELESAI"])
+    Role -- Kurir --> Courier["CourierMobileView"]
+    Courier --> StartRoute["Mulai Rute"]
+    StartRoute --> GPS["watchPosition GPS"]
+    GPS --> DB
+    Courier --> Deliver["Tandai Terkirim"]
+    Deliver --> DB
+    DB --> Monitor["Dispatcher memantau peta & status"]
 ```
 
-# UML
+---
+
+## 🧬 UML Implementasi
 
 ```mermaid
 classDiagram
-    %% --- Boundary (Antarmuka Pengguna) ---
     class StreamlitDashboard {
-        +uploadDatasetCSV()
-        +uploadHazardGeoJSON()
-        +konfigurasiJumlahArmada(jumlahMotor, jumlahKargo)
-        +tampilkanJadwalKurir()
-        +tampilkanPetaLintasan()
+        +render()
     }
-
-    %% --- Controllers (Logika Utama & Pustaka) ---
+    class CourierMobileView {
+        +render()
+    }
     class AlgoritmaGenetikaDEAP {
-        -int ukuranPopulasi
-        -float probabilitasCrossover
-        -float probabilitasMutasi
-        +inisialisasiKromosomGiantTSP()
-        +potongKromosomHeterogen(List~ArmadaKendaraan~ armadaTersedia)
-        +evaluasiFitness()
-        +terapkanPenaltiZonaMacet()
-        +crossover()
-        +mutation()
+        -int pop_size
+        -float crossover_rate
+        -float mutation_rate
+        +inisialisasiKromosomGiantTSP() List~int~
+        +potongKromosomHeterogen(individual) tuple
+        +evaluasiFitness(distance, fuel, hazard_hits, unassigned) float
+        +terapkanPenaltiZonaMacet(hazard_hits) float
+        +crossover(ind1, ind2) tuple
+        +mutation(individual) tuple
+        +run() OptimizationResult
     }
-
-    %% --- Entities (Struktur Data & Inheritance Armada) ---
-    class Pelanggan {
-        -String idPelanggan
-        -Float latitude
-        -Float longitude
-        -Float demandKg
+    class StateLogistik {
+        +Depot depot
+        +List~Customer~ customers
+        +List~VehicleSpec~ fleet_specs
+        +set_depot(name, lat, lng)
+        +set_optimization_result(result)
+        +start_courier_route(courier_id)
+        +update_courier_location(...)
+        +mark_delivered(customer_id)
+        +update_shipment_status(customer_id, status)
     }
-
-    class RuteKurir {
-        -List~Pelanggan~ urutanKunjungan
-        -Float estimasiWaktu
-        -Float jarakTempuh
-        -Float biayaOperasional
+    class MapVisualizer {
+        +gambar_zona_macet()
+        +gambar_depot()
+        +gambar_rute_polyline()
+        +gambar_posisi_kurir()
+        +render() Map
     }
-
     class ArmadaKendaraan {
-        <<Abstract>>
-        -String idArmada
-        -Float kapasitasMaksKg
-        -Float rasioKonsumsiBBM
-        +hitungEstimasiBiaya(jarak, bebanKg) Float
+        <<abstract>>
+        -String id_armada
+        -Float kapasitas_maks_kg
+        -Float fuel_base
+        -Float fuel_load_factor
+        +hitungKonsumsiBBM(jarak, beban) Float
+        +hitungEstimasiBiaya(jarak, beban) Float
+        +estimasiWaktuJam(jarak) Float
     }
-
     class KurirMotor {
-        -Boolean bisaMasukGangSempit
-        +hitungEstimasiBiaya() Float
+        +Boolean bisa_masuk_gang_sempit
+        +hitungEstimasiBiaya()
     }
-
     class KurirMobil {
-        -Float volumeBagasiKubik
-        +hitungEstimasiBiaya() Float
+        +Float volume_bagasi_kubik
+        +hitungEstimasiBiaya()
     }
-
     class TrukKargo {
-        -Boolean kenaAturanJamOperasional
-        -Float penaltiDimensiBesar
-        +hitungEstimasiBiaya() Float
+        +Boolean kena_aturan_jam_operasional
+        +Float penalti_dimensi_besar
+        +hitungEstimasiBiaya()
+    }
+    class Customer {
+        +String id
+        +String name
+        +Float lat
+        +Float lng
+        +Float demand
+    }
+    class RouteStop {
+        +int sequence
+        +Customer customer
+        +Float leg_distance
+        +Float remaining_load
+    }
+    class Route {
+        +String vehicle_id
+        +String vehicle_type
+        +List~RouteStop~ stops
+        +Float distance
+        +Float fuel
+        +Float cost
+        +Float estimated_time
+        +String assigned_courier
+    }
+    class OptimizationResult {
+        +List~Route~ routes
+        +Float fitness
+        +Float total_distance
+        +Float total_fuel
+        +Float total_cost
+        +Int hazard_hits
+        +List~Customer~ unassigned
+        +List~dict~ history
     }
 
-    %% --- Relasi ---
-    StreamlitDashboard --> AlgoritmaGenetikaDEAP : "Memicu proses evolusi"
-    
-    AlgoritmaGenetikaDEAP --> RuteKurir : "Menghasilkan rute optimal"
-    AlgoritmaGenetikaDEAP o-- ArmadaKendaraan : "Menggunakan daftar armada"
-    
-    RuteKurir *-- Pelanggan : "Berisi titik kunjungan"
-    RuteKurir --> ArmadaKendaraan : "Dugaskan kepada"
-    
-    %% Relasi Pewarisan (Inheritance)
+    StreamlitDashboard --> AlgoritmaGenetikaDEAP : memicu optimasi
+    CourierMobileView --> StateLogistik : update status/GPS
+    StreamlitDashboard --> StateLogistik : baca/tulis state
+    StreamlitDashboard --> MapVisualizer : render peta
+    AlgoritmaGenetikaDEAP --> ArmadaKendaraan : memakai armada
+    AlgoritmaGenetikaDEAP --> Route : menghasilkan
+    Route *-- RouteStop : berisi
+    RouteStop --> Customer : mengunjungi
     ArmadaKendaraan <|-- KurirMotor
     ArmadaKendaraan <|-- KurirMobil
     ArmadaKendaraan <|-- TrukKargo
 ```
 
-# SKEMA BASIS DATA
+---
+
+## 🗄️ Skema Basis Data (SQLite)
 
 ```mermaid
 erDiagram
-    %% --- Entities ---
-
-    %% Data Induk / Konfigurasi
     COMPANY {
         int company_id PK
         string name
         decimal depot_latitude
         decimal depot_longitude
     }
-
+    APP_USER {
+        int user_id PK
+        int company_id FK
+        string username
+        string role
+        string password_hash
+        string display_name
+    }
     VEHICLE {
         int vehicle_id PK
-        int company_id FK "FK_Company_Vehicle"
+        int company_id FK
+        string vehicle_code
         string vehicle_name
-        decimal capacity_kg "SKPL-F03 - Batas Muatan"
-        decimal empty_weight_kg "LFCM Model Param"
-        decimal fuel_efficiency "Liters/Km"
+        string vehicle_type
+        decimal capacity_kg
+        decimal empty_weight_kg
+        decimal fuel_efficiency
+        decimal fuel_load_factor
+        decimal avg_speed_kmh
+        decimal cost_per_km
+        int last_seen_optimization_id
     }
-
     NODE {
         int node_id PK
-        int company_id FK "FK_Company_Node"
+        int company_id FK
+        string external_id
         string node_name
         decimal latitude
         decimal longitude
-        decimal demand_kg "SKPL-F02 - Bobot Paket"
+        decimal demand_kg
         boolean is_depot
+        int last_seen_optimization_id
     }
-
     HAZARD_ZONE {
         int zone_id PK
-        int company_id FK "FK_Company_Hazard"
-        string zone_name "e.g., Jagabita Area"
-        decimal penalty_weight "w_hz - SKPL-F04"
+        int company_id FK
+        string zone_name
+        string severity
+        string description
+        decimal penalty_weight
     }
-
-    %% Sub-table for polygon vertices (Folium GeoJSON map data)
     HAZARD_VERTEX {
         int vertex_id PK
-        int zone_id FK "FK_Hazard_Vertex"
+        int zone_id FK
         decimal latitude
         decimal longitude
         int sequence_order
     }
-
-    %% Data Transaksional / Hasil Optimasi
     ROUTE_OPTIMIZATION {
         int optimization_id PK
-        int company_id FK "FK_Company_Opt"
+        int company_id FK
         datetime execution_time
         int total_nodes_processed
         decimal total_fleet_distance_km
         decimal total_fleet_fuel_liters
-        decimal final_fitness_score "GA Evaluation"
+        decimal final_fitness_score
+        decimal total_fleet_cost_idr
+        int total_hazard_hits
+        decimal total_time_hours
+        text history_json
     }
-
-    %% Individual routes within a single optimization (from Split Algorithm)
     OPTIMIZED_ROUTE {
         int route_id PK
-        int optimization_id FK "FK_Opt_Route"
-        int vehicle_id FK "FK_Vehicle_Route"
-        int route_sequence "Sequential Order (1, 2, ...)"
+        int optimization_id FK
+        int vehicle_id FK
+        int route_sequence
+        string courier_id
         decimal total_distance_km
         decimal total_load_kg
-        decimal estimated_fuel_consumed "LFCM Model"
+        decimal estimated_fuel_consumed
+        decimal estimated_time_hours
+        decimal total_cost_idr
+        int hazard_hits
     }
-
-    %% Order of nodes within a specific optimized route (Polyline Folium)
     ROUTE_STOP {
         int stop_id PK
-        int route_id FK "FK_Route_Stop"
-        int node_id FK "FK_Node_Stop"
-        int stop_order "Sequential Order (1, 2, ...)"
-        decimal current_vehicle_load "KG (Reduces along route)"
+        int route_id FK
+        int node_id FK
+        int stop_order
+        decimal leg_distance_km
+        decimal current_vehicle_load
+        string delivery_status
+        datetime delivered_at
+        datetime started_at
+        datetime updated_at
+        text status_history
+    }
+    COURIER_LOCATION {
+        int location_id PK
+        int route_id FK
+        string courier_id
+        string vehicle_code
+        decimal latitude
+        decimal longitude
+        decimal accuracy
+        decimal speed
+        decimal heading
+        datetime recorded_at
     }
 
-    %% --- Relationships ---
-    COMPANY ||--|{ VEHICLE : "owns"
-    COMPANY ||--|{ NODE : "manages"
-    COMPANY ||--|{ HAZARD_ZONE : "defines"
-    COMPANY ||--|{ ROUTE_OPTIMIZATION : "executes"
-
-    HAZARD_ZONE ||--|{ HAZARD_VERTEX : "consists_of (Polygon)"
-
-    ROUTE_OPTIMIZATION ||--|{ OPTIMIZED_ROUTE : "results_in (Split Alg)"
-    
-    VEHICLE ||--|{ OPTIMIZED_ROUTE : "assigned_to"
-    
-    OPTIMIZED_ROUTE ||--|{ ROUTE_STOP : "contains_sekuensial"
-    NODE ||--|{ ROUTE_STOP : "serviced_by"
+    COMPANY ||--|{ APP_USER : memiliki
+    COMPANY ||--|{ VEHICLE : memiliki
+    COMPANY ||--|{ NODE : mengelola
+    COMPANY ||--|{ HAZARD_ZONE : mendefinisikan
+    COMPANY ||--|{ ROUTE_OPTIMIZATION : menjalankan
+    HAZARD_ZONE ||--|{ HAZARD_VERTEX : terdiri_dari
+    ROUTE_OPTIMIZATION ||--|{ OPTIMIZED_ROUTE : menghasilkan
+    VEHICLE ||--o{ OPTIMIZED_ROUTE : ditugaskan
+    OPTIMIZED_ROUTE ||--|{ ROUTE_STOP : berisi
+    NODE ||--o{ ROUTE_STOP : dikunjungi
+    OPTIMIZED_ROUTE ||--o{ COURIER_LOCATION : merekam
 ```
+
+---
+
+## 🧪 Pengujian
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+Test mencakup:
+- Hash/verifikasi password dan akun `kurir01`–`kurir50`.
+- Inheritance armada dan LFCM.
+- Algoritma DEAP, RouteStop, dan fitness.
+- Simpan/pulihkan optimasi SQLite.
+- Update status pengiriman dan lokasi kurir.
+- Restore state oleh `StateLogistik`.
+
+---
+
+## 📌 Catatan Keselarasan dengan Proposal
+
+| Klaim proposal | Status implementasi |
+|---|---|
+| DEAP | ✅ `core/ga.py` memakai `deap.base`, `creator`, `tools`. |
+| Giant TSP + Split Algorithm | ✅ `inisialisasi_kromosom_giant_tsp`, `potong_kromosom_heterogen`. |
+| Crossover & mutation | ✅ OX dan inversion mutation; slider crossover/mutasi. |
+| LFCM | ✅ `hitung_konsumsi_bbm`; koefisien dapat diatur di UI. |
+| Penalti zona macet | ✅ Ray-casting + penalti fitness. |
+| Inheritance armada | ✅ `ArmadaKendaraan` → `KurirMotor`, `KurirMobil`, `TrukKargo`. |
+| `hitungEstimasiBiaya` | ✅ Diimplementasikan pada setiap subclass. |
+| Login & role | ✅ Form login, PBKDF2, role admin/courier, tanpa auto-login. |
+| GPS `watchPosition` | ✅ Komponen kustom `core/geolocation_component/`. |
+| Database ERD | ✅ SQLite dengan tabel dan relasi ERD; persistence + restore. |
+| Input depot | ✅ Tersedia di tab Konfigurasi. |
+| `RouteStop` & ETA | ✅ `RouteStop` menyimpan urutan, leg distance, sisa muatan; `Route.estimated_time`. |
+| `StreamlitDashboard` / `CourierMobileView` | ✅ Boundary class di `app.py` dengan method `render()`. |
+
+---
+
+## 📄 Lisensi
+
+Proyek ini dibuat untuk keperluan akademik/Proyek Kecerdasan Buatan.

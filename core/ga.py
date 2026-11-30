@@ -4,24 +4,50 @@ import math
 import random
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from core.models import Customer, Depot, HazardZone, OptimizationResult, Route, VehicleSpec
+from deap import base, creator, tools
+
+from core.models import (
+    ArmadaKendaraan,
+    Customer,
+    Depot,
+    HazardZone,
+    OptimizationResult,
+    Route,
+    RouteStop,
+    VEHICLE_CLASS_BY_TYPE,
+    VEHICLE_DEFAULTS,
+    VehicleSpec,
+)
 
 # LFCM: Liters per km = base + (k * current_load_kg)
 LFCM_PARAMS: Dict[str, Tuple[float, float]] = {
-    "Motor": (0.025, 0.0004),
-    "Mobil Van": (0.09, 0.00008),
-    "Truk Kargo": (0.2, 0.00003),
+    v_type: (defaults["fuel_base"], defaults["fuel_load_factor"])
+    for v_type, defaults in VEHICLE_DEFAULTS.items()
 }
 
 DEFAULT_COST_PER_KM: Dict[str, float] = {
-    "Motor": 1500.0,
-    "Mobil Van": 3500.0,
-    "Truk Kargo": 6000.0,
+    v_type: defaults["cost_per_km"] for v_type, defaults in VEHICLE_DEFAULTS.items()
 }
 
 FUEL_COST_PER_LITER: float = 13500.0
 HAZARD_PENALTY_WEIGHT: float = 25.0
 UNASSIGNED_PENALTY_WEIGHT: float = 1000.0
+
+# DEAP creator classes dibuat sekali per proses. Streamlit melakukan rerun
+# berkali-kali, jadi guard ini penting agar creator tidak error "already exists".
+_FITNESS_NAME = "FitnessMinLogisAI"
+_INDIVIDUAL_NAME = "IndividualLogisAI"
+if not hasattr(creator, _FITNESS_NAME):
+    creator.create(_FITNESS_NAME, base.Fitness, weights=(-1.0,))
+if not hasattr(creator, _INDIVIDUAL_NAME):
+    creator.create(
+        _INDIVIDUAL_NAME,
+        list,
+        fitness=getattr(creator, _FITNESS_NAME),
+    )
+
+FitnessMin = getattr(creator, _FITNESS_NAME)
+Individual = getattr(creator, _INDIVIDUAL_NAME)
 
 
 def haversine_distance(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
@@ -83,29 +109,50 @@ def segment_hazard_crossings(
     return crossings
 
 
-def build_fleet_instances(fleet_specs: List[VehicleSpec]) -> List[dict[str, Any]]:
+def build_fleet_instances(fleet_specs: List[VehicleSpec]) -> List[ArmadaKendaraan]:
     """Build concrete vehicle instances, prioritizing largest capacity first."""
-    instances = []
+    instances: List[ArmadaKendaraan] = []
     order = ["Truk Kargo", "Mobil Van", "Motor"]
     spec_map = {s.vehicle_type: s for s in fleet_specs}
 
     for v_type in order:
         spec = spec_map.get(v_type)
-        if spec:
-            for idx in range(spec.count):
-                instances.append({
-                    "vehicle_id": f"{v_type} #{idx + 1}",
-                    "vehicle_type": v_type,
-                    "capacity": spec.capacity,
-                    "cost_per_km": spec.cost_per_km or DEFAULT_COST_PER_KM.get(v_type, 2000.0),
-                })
+        if not spec:
+            continue
+
+        defaults = VEHICLE_DEFAULTS[v_type]
+        vehicle_cls = VEHICLE_CLASS_BY_TYPE[v_type]
+        fuel_base = spec.fuel_base if spec.fuel_base is not None else defaults["fuel_base"]
+        fuel_load = (
+            spec.fuel_load_factor
+            if spec.fuel_load_factor is not None
+            else defaults["fuel_load_factor"]
+        )
+        empty_weight = spec.empty_weight_kg or defaults["empty_weight_kg"]
+        avg_speed = spec.avg_speed_kmh or defaults["avg_speed_kmh"]
+
+        for idx in range(spec.count):
+            instances.append(
+                vehicle_cls(
+                    id_armada=f"{v_type} #{idx + 1}",
+                    kapasitas_maks_kg=spec.capacity,
+                    biaya_per_km=spec.cost_per_km
+                    or DEFAULT_COST_PER_KM.get(v_type, 2000.0),
+                    fuel_base=fuel_base,
+                    fuel_load_factor=fuel_load,
+                    empty_weight_kg=empty_weight,
+                    avg_speed_kmh=avg_speed,
+                    fuel_cost_per_liter=FUEL_COST_PER_LITER,
+                )
+            )
     return instances
 
 
 def decode_chromosome(
-    tour: List[Customer],
+    tour: List[int],
+    customers: List[Customer],
     depot: Depot,
-    fleet_instances: List[dict[str, Any]],
+    fleet_instances: List[ArmadaKendaraan],
     hazards: List[HazardZone],
 ) -> Tuple[List[Route], float, float, float, int, List[Customer]]:
     """
@@ -120,69 +167,80 @@ def decode_chromosome(
         if tour_idx >= num_customers:
             break
 
-        stops: List[Customer] = []
+        packed_customers: List[Customer] = []
         load = 0.0
 
         # Pack customers into current vehicle while capacity permits
         while (
             tour_idx < num_customers
-            and (load + tour[tour_idx].demand) <= veh["capacity"]
+            and (load + customers[tour[tour_idx]].demand) <= veh.capacity
         ):
-            c = tour[tour_idx]
-            stops.append(c)
-            load += c.demand
+            customer = customers[tour[tour_idx]]
+            packed_customers.append(customer)
+            load += customer.demand
             tour_idx += 1
 
-        if not stops:
+        if not packed_customers:
             continue
 
-        # Evaluate route metrics
         distance = 0.0
         fuel = 0.0
         cost = 0.0
         hazard_hits = 0
+        route_stops: List[RouteStop] = []
 
         remaining_load = load
         prev_lat, prev_lng = depot.lat, depot.lng
-        base_f, load_f = LFCM_PARAMS.get(veh["vehicle_type"], (0.05, 0.0001))
 
         # Travel: Depot -> Stop1 -> ... -> StopN -> Depot
-        route_nodes = [(s.lat, s.lng, s.demand) for s in stops] + [(depot.lat, depot.lng, 0.0)]
-
-        for node_lat, node_lng, node_demand in route_nodes:
-            leg_d = haversine_distance(prev_lat, prev_lng, node_lat, node_lng)
-            distance += leg_d
-
-            leg_fuel = leg_d * (base_f + load_f * remaining_load)
-            fuel += leg_fuel
-
-            # Distance cost + fuel cost
-            cost += leg_d * veh["cost_per_km"] + (leg_fuel * FUEL_COST_PER_LITER)
-
-            # Hazard crossing check
+        for sequence, customer in enumerate(packed_customers, start=1):
+            leg_distance = haversine_distance(
+                prev_lat, prev_lng, customer.lat, customer.lng
+            )
+            distance += leg_distance
+            fuel += veh.hitung_konsumsi_bbm(leg_distance, remaining_load)
+            cost += veh.hitung_estimasi_biaya(leg_distance, remaining_load)
             hazard_hits += segment_hazard_crossings(
-                prev_lat, prev_lng, node_lat, node_lng, hazards
+                prev_lat, prev_lng, customer.lat, customer.lng, hazards
             )
 
-            remaining_load = max(0.0, remaining_load - node_demand)
-            prev_lat, prev_lng = node_lat, node_lng
+            remaining_load = max(0.0, remaining_load - customer.demand)
+            route_stops.append(
+                RouteStop(
+                    sequence=sequence,
+                    customer=customer,
+                    leg_distance=leg_distance,
+                    remaining_load=remaining_load,
+                )
+            )
+            prev_lat, prev_lng = customer.lat, customer.lng
+
+        # Return leg to depot
+        return_distance = haversine_distance(prev_lat, prev_lng, depot.lat, depot.lng)
+        distance += return_distance
+        fuel += veh.hitung_konsumsi_bbm(return_distance, remaining_load)
+        cost += veh.hitung_estimasi_biaya(return_distance, remaining_load)
+        hazard_hits += segment_hazard_crossings(
+            prev_lat, prev_lng, depot.lat, depot.lng, hazards
+        )
 
         routes.append(
             Route(
-                vehicle_id=veh["vehicle_id"],
-                vehicle_type=veh["vehicle_type"],
-                capacity=veh["capacity"],
-                cost_per_km=veh["cost_per_km"],
-                stops=stops,
+                vehicle_id=veh.id_armada,
+                vehicle_type=veh.vehicle_type,
+                capacity=veh.capacity,
+                cost_per_km=veh.cost_per_km,
+                stops=route_stops,
                 distance=distance,
                 load=load,
                 fuel=fuel,
                 cost=cost,
                 hazard_hits=hazard_hits,
+                estimated_time=veh.estimasi_waktu_jam(distance),
             )
         )
 
-    unassigned = tour[tour_idx:]
+    unassigned = [customers[idx] for idx in tour[tour_idx:]]
     tot_distance = sum(r.distance for r in routes)
     tot_fuel = sum(r.fuel for r in routes)
     tot_cost = sum(r.cost for r in routes)
@@ -206,21 +264,21 @@ def calculate_fitness(
     )
 
 
-def order_crossover(parent_a: List[Customer], parent_b: List[Customer]) -> List[Customer]:
+def order_crossover(parent_a: List[Any], parent_b: List[Any]) -> List[Any]:
     """Order Crossover (OX) for TSP permutation chromosomes."""
     n = len(parent_a)
     if n <= 2:
         return list(parent_a)
 
     idx1, idx2 = sorted(random.sample(range(n), 2))
-    child: List[Optional[Customer]] = [None] * n
+    child: List[Optional[Any]] = [None] * n
 
     # Copy subset from parent A
     child[idx1 : idx2 + 1] = parent_a[idx1 : idx2 + 1]
-    chosen_ids = {c.id for c in child if c is not None}
+    chosen = [c for c in child if c is not None]
 
     # Fill remaining from parent B in order
-    b_remaining = [c for c in parent_b if c.id not in chosen_ids]
+    b_remaining = [c for c in parent_b if c not in chosen]
     b_idx = 0
     for i in range(n):
         if child[i] is None:
@@ -230,13 +288,247 @@ def order_crossover(parent_a: List[Customer], parent_b: List[Customer]) -> List[
     return [c for c in child if c is not None]
 
 
-def inversion_mutation(tour: List[Customer], rate: float) -> List[Customer]:
+def inversion_mutation(tour: List[Any], rate: float) -> List[Any]:
     """Reverse a sub-segment of chromosome with probability rate."""
     mutated = list(tour)
     if len(mutated) > 2 and random.random() < rate:
         i, j = sorted(random.sample(range(len(mutated)), 2))
         mutated[i : j + 1] = reversed(mutated[i : j + 1])
     return mutated
+
+
+class AlgoritmaGenetikaDEAP:
+    """Mesin HFVRP berbasis DEAP.
+
+    Kelas ini membungkus representasi Giant TSP Tour, Split Algorithm,
+    evaluasi fitness LFCM, penalti zona macet, serta operator genetika DEAP.
+    """
+
+    def __init__(
+        self,
+        customers: List[Customer],
+        depot: Depot,
+        fleet_specs: List[VehicleSpec],
+        hazards: List[HazardZone],
+        pop_size: int = 50,
+        generations: int = 150,
+        crossover_rate: float = 0.7,
+        mutation_rate: float = 0.3,
+        elitism: int = 2,
+        progress_callback: Optional[Callable[[int, int, float, float], None]] = None,
+    ) -> None:
+        if not customers:
+            raise ValueError("Daftar pelanggan tidak boleh kosong.")
+
+        self.customers = customers
+        self.depot = depot
+        self.fleet_specs = fleet_specs
+        self.hazards = hazards
+        self.pop_size = max(2, int(pop_size))
+        self.generations = max(1, int(generations))
+        self.crossover_rate = float(crossover_rate)
+        self.mutation_rate = float(mutation_rate)
+        self.elitism = max(0, min(int(elitism), self.pop_size // 2))
+        self.progress_callback = progress_callback
+
+        self.fleet_instances = build_fleet_instances(fleet_specs)
+        if not self.fleet_instances:
+            raise ValueError("Setidaknya satu kendaraan armada harus dikonfigurasi.")
+
+        self.toolbox = base.Toolbox()
+        self.toolbox.register("evaluate", self._evaluate)
+        self.toolbox.register("mate", self.crossover)
+        self.toolbox.register("mutate", self.mutation)
+        self.toolbox.register("select", tools.selTournament, tournsize=2)
+
+    # Alias atribut camelCase sesuai class diagram proposal.
+    @property
+    def ukuranPopulasi(self) -> int:
+        return self.pop_size
+
+    @property
+    def probabilitasCrossover(self) -> float:
+        return self.crossover_rate
+
+    @property
+    def probabilitasMutasi(self) -> float:
+        return self.mutation_rate
+
+    # ------------------------------------------------------------------
+    # Bagian algoritma yang eksplisit mengikuti class diagram proposal
+    # ------------------------------------------------------------------
+    def inisialisasi_kromosom_giant_tsp(self) -> List[int]:
+        """Nearest-neighbor heuristic seed untuk Giant TSP Tour."""
+        remaining = list(range(len(self.customers)))
+        tour: List[int] = []
+        curr_lat, curr_lng = self.depot.lat, self.depot.lng
+
+        while remaining:
+            closest = min(
+                remaining,
+                key=lambda idx: haversine_distance(
+                    curr_lat,
+                    curr_lng,
+                    self.customers[idx].lat,
+                    self.customers[idx].lng,
+                ),
+            )
+            tour.append(closest)
+            remaining.remove(closest)
+            curr_lat = self.customers[closest].lat
+            curr_lng = self.customers[closest].lng
+
+        return tour
+
+    def potong_kromosom_heterogen(
+        self, individual: List[int]
+    ) -> Tuple[List[Route], float, float, float, int, List[Customer]]:
+        return decode_chromosome(
+            list(individual),
+            self.customers,
+            self.depot,
+            self.fleet_instances,
+            self.hazards,
+        )
+
+    def evaluasi_fitness(
+        self,
+        distance: float,
+        fuel: float,
+        hazard_hits: int,
+        unassigned_count: int,
+    ) -> float:
+        return calculate_fitness(distance, fuel, hazard_hits, unassigned_count)
+
+    def terapkan_penalti_zona_macet(self, hazard_hits: int) -> float:
+        return HAZARD_PENALTY_WEIGHT * hazard_hits
+
+    def crossover(self, ind1: List[int], ind2: List[int]) -> Tuple[List[int], List[int]]:
+        child1 = order_crossover(list(ind1), list(ind2))
+        child2 = order_crossover(list(ind2), list(ind1))
+        ind1[:] = child1
+        ind2[:] = child2
+        return ind1, ind2
+
+    def mutation(self, individual: List[int]) -> Tuple[List[int]]:
+        individual[:] = inversion_mutation(list(individual), 1.0)
+        return (individual,)
+
+    def _evaluate(self, individual: List[int]) -> Tuple[float]:
+        routes, distance, fuel, _cost, hazard_hits, unassigned = (
+            self.potong_kromosom_heterogen(individual)
+        )
+        return (
+            self.evaluasi_fitness(
+                distance, fuel, hazard_hits, len(unassigned)
+            ),
+        )
+
+    # Alias camelCase agar nama method di UML tetap tersedia.
+    inisialisasiKromosomGiantTSP = inisialisasi_kromosom_giant_tsp
+    potongKromosomHeterogen = potong_kromosom_heterogen
+    evaluasiFitness = evaluasi_fitness
+    terapkanPenaltiZonaMacet = terapkan_penalti_zona_macet
+
+    def _build_initial_population(self) -> List[Individual]:
+        seed = self.inisialisasi_kromosom_giant_tsp()
+        population: List[Individual] = [Individual(seed)]
+        base_order = list(range(len(self.customers)))
+        for _ in range(self.pop_size - 1):
+            shuffled = list(base_order)
+            random.shuffle(shuffled)
+            population.append(Individual(shuffled))
+        return population
+
+    def run(self) -> OptimizationResult:
+        population = self._build_initial_population()
+        for individual in population:
+            individual.fitness.values = self.toolbox.evaluate(individual)
+
+        best_individual = tools.selBest(population, 1)[0]
+        best_fitness = best_individual.fitness.values[0]
+        history: List[dict[str, Any]] = []
+
+        for gen in range(1, self.generations + 1):
+            fits = [ind.fitness.values[0] for ind in population]
+            generation_best = min(fits)
+            average_fitness = sum(fits) / len(fits)
+
+            if generation_best < best_fitness:
+                best_fitness = generation_best
+                best_individual = tools.selBest(population, 1)[0]
+
+            history.append(
+                {
+                    "gen": gen,
+                    "best": round(best_fitness, 2),
+                    "avg": round(average_fitness, 2),
+                }
+            )
+
+            if self.progress_callback and (gen % 5 == 0 or gen == self.generations):
+                self.progress_callback(gen, self.generations, best_fitness, average_fitness)
+
+            # Selection + cloning (DEAP)
+            offspring = self.toolbox.select(population, len(population))
+            offspring = [self.toolbox.clone(ind) for ind in offspring]
+
+            # Crossover (DEAP)
+            for child1, child2 in zip(offspring[::2], offspring[1::2]):
+                if random.random() < self.crossover_rate:
+                    self.toolbox.mate(child1, child2)
+                    del child1.fitness.values
+                    del child2.fitness.values
+
+            # Mutation (DEAP)
+            for mutant in offspring:
+                if random.random() < self.mutation_rate:
+                    self.toolbox.mutate(mutant)
+                    del mutant.fitness.values
+
+            # Evaluate only individuals whose fitness is invalid
+            for individual in offspring:
+                if not individual.fitness.valid:
+                    individual.fitness.values = self.toolbox.evaluate(individual)
+
+            # Elitism: keep the best individuals from the previous generation
+            if self.elitism:
+                elites = [
+                    self.toolbox.clone(ind)
+                    for ind in tools.selBest(population, self.elitism)
+                ]
+                worst = tools.selWorst(offspring, self.elitism)
+                for elite, weak in zip(elites, worst):
+                    for idx, candidate in enumerate(offspring):
+                        if candidate is weak:
+                            offspring[idx] = elite
+                            break
+
+            population = offspring
+
+            current_best = tools.selBest(population, 1)[0]
+            if current_best.fitness.values[0] < best_fitness:
+                best_fitness = current_best.fitness.values[0]
+                best_individual = self.toolbox.clone(current_best)
+
+        # Final extraction from the best chromosome
+        best_routes, best_distance, best_fuel, best_cost, best_hazard, best_unassigned = (
+            self.potong_kromosom_heterogen(best_individual)
+        )
+        for idx, route in enumerate(best_routes):
+            route.assigned_courier = f"kurir{idx + 1:02d}"
+
+        return OptimizationResult(
+            routes=best_routes,
+            fitness=best_fitness,
+            total_distance=best_distance,
+            total_fuel=best_fuel,
+            total_cost=best_cost,
+            hazard_hits=best_hazard,
+            unassigned=best_unassigned,
+            history=history,
+            total_time=sum(route.estimated_time for route in best_routes),
+        )
 
 
 def run_genetic_algorithm(
@@ -247,126 +539,19 @@ def run_genetic_algorithm(
     pop_size: int = 50,
     generations: int = 150,
     mutation_rate: float = 0.3,
+    crossover_rate: float = 0.7,
     progress_callback: Optional[Callable[[int, int, float, float], None]] = None,
 ) -> OptimizationResult:
-    """
-    Executes HFVRP Genetic Algorithm optimization.
-    """
-    if not customers:
-        raise ValueError("Daftar pelanggan tidak boleh kosong.")
-
-    fleet_instances = build_fleet_instances(fleet_specs)
-    if not fleet_instances:
-        raise ValueError("Setidaknya satu kendaraan armada harus dikonfigurasi.")
-
-    # 1. Nearest Neighbor Heuristic Seed
-    remaining = list(customers)
-    nn_tour: List[Customer] = []
-    curr_lat, curr_lng = depot.lat, depot.lng
-    while remaining:
-        closest = min(
-            remaining,
-            key=lambda c: haversine_distance(curr_lat, curr_lng, c.lat, c.lng),
-        )
-        nn_tour.append(closest)
-        remaining.remove(closest)
-        curr_lat, curr_lng = closest.lat, closest.lng
-
-    # 2. Initial Population
-    population: List[List[Customer]] = [nn_tour]
-    for _ in range(pop_size - 1):
-        shuffled = list(customers)
-        random.shuffle(shuffled)
-        population.append(shuffled)
-
-    # Decode initial seed
-    routes, dist, fuel, cost, haz, unassigned = decode_chromosome(
-        nn_tour, depot, fleet_instances, hazards
+    """Executes HFVRP Genetic Algorithm optimization using DEAP."""
+    algorithm = AlgoritmaGenetikaDEAP(
+        customers=customers,
+        depot=depot,
+        fleet_specs=fleet_specs,
+        hazards=hazards,
+        pop_size=pop_size,
+        generations=generations,
+        crossover_rate=crossover_rate,
+        mutation_rate=mutation_rate,
+        progress_callback=progress_callback,
     )
-    best_fitness = calculate_fitness(dist, fuel, haz, len(unassigned))
-    best_chromosome = nn_tour
-    best_routes = routes
-    best_dist = dist
-    best_fuel = fuel
-    best_cost = cost
-    best_haz = haz
-    best_unassigned = unassigned
-
-    history: List[dict[str, Any]] = []
-
-    # 3. Evolution Loop
-    for gen in range(1, generations + 1):
-        scored_pop = []
-        for chromo in population:
-            r, d, f, c, h, un = decode_chromosome(chromo, depot, fleet_instances, hazards)
-            fit = calculate_fitness(d, f, h, len(un))
-            scored_pop.append({
-                "chromosome": chromo,
-                "fitness": fit,
-                "routes": r,
-                "distance": d,
-                "fuel": f,
-                "cost": c,
-                "hazard_hits": h,
-                "unassigned": un,
-            })
-
-        # Sort by ascending fitness (minimization)
-        scored_pop.sort(key=lambda item: item["fitness"])
-
-        top = scored_pop[0]
-        if top["fitness"] < best_fitness:
-            best_fitness = top["fitness"]
-            best_chromosome = top["chromosome"]
-            best_routes = top["routes"]
-            best_dist = top["distance"]
-            best_fuel = top["fuel"]
-            best_cost = top["cost"]
-            best_haz = top["hazard_hits"]
-            best_unassigned = top["unassigned"]
-
-        avg_fitness = sum(item["fitness"] for item in scored_pop) / len(scored_pop)
-        history.append({
-            "gen": gen,
-            "best": round(best_fitness, 2),
-            "avg": round(avg_fitness, 2),
-        })
-
-        if progress_callback and (gen % 5 == 0 or gen == generations):
-            progress_callback(gen, generations, best_fitness, avg_fitness)
-
-        # Elitism: preserve top 2
-        next_population = [
-            scored_pop[0]["chromosome"],
-            scored_pop[1]["chromosome"],
-        ]
-
-        # Breed next generation via Tournament Selection + OX + Inversion
-        while len(next_population) < pop_size:
-            # Tournament selection
-            c1, c2 = random.sample(scored_pop, 2)
-            p_a = c1["chromosome"] if c1["fitness"] <= c2["fitness"] else c2["chromosome"]
-
-            c3, c4 = random.sample(scored_pop, 2)
-            p_b = c3["chromosome"] if c3["fitness"] <= c4["fitness"] else c4["chromosome"]
-
-            child = order_crossover(p_a, p_b)
-            child = inversion_mutation(child, mutation_rate)
-            next_population.append(child)
-
-        population = next_population
-
-    # Assign couriers to routes
-    for idx, r in enumerate(best_routes):
-        r.assigned_courier = f"kurir{idx + 1:02d}"
-
-    return OptimizationResult(
-        routes=best_routes,
-        fitness=best_fitness,
-        total_distance=best_dist,
-        total_fuel=best_fuel,
-        total_cost=best_cost,
-        hazard_hits=best_haz,
-        unassigned=best_unassigned,
-        history=history,
-    )
+    return algorithm.run()

@@ -1,5 +1,3 @@
-version: "3.8"
-
 services:
   logisai-app:
     build: .
@@ -10,5 +8,11 @@ services:
     environment:
       - LOGISAI_ADMIN_USERNAME=admin
       - LOGISAI_ADMIN_PASSWORD=password123
-      - LOGISAI_COURIER_USERNAME=kurir01
       - LOGISAI_COURIER_PASSWORD=courier123
+      - LOGISAI_COURIER_COUNT=50
+      - LOGISAI_DB_PATH=/app/data/db/logisai.db
+    volumes:
+      - logisai-db:/app/data/db
+
+volumes:
+  logisai-db:

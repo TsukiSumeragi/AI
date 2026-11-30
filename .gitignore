@@ -3,3 +3,6 @@ node_modules
 __pycache__
 *.pyc
 .streamlit/secrets.toml
+data/*.db
+data/*.db-wal
+data/*.db-shm
